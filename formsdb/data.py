@@ -135,9 +135,10 @@ def get_all_medication_info(
 
     med_data: Dict[int, Dict[str, Any]] = {}
     for med_id, value in results_raw.items():
-        if med_id == "733":
-            med_name = "ANTIBIOTIC BUT NAME UNKNOWN"
-            med_class = "ANTIBIOTIC"
+        if "_SPECIAL_CODE_" in value:
+            # e.g. "BENZODIAZEPINE BUT NAME UNKNOWN_SPECIAL_CODE_757"
+            med_name = value.split("_SPECIAL_CODE_")[0].strip()
+            med_class = med_name.split(" BUT NAME UNKNOWN")[0].strip()
         else:
             try:
                 med_name, med_class, _ = value.split("_")
