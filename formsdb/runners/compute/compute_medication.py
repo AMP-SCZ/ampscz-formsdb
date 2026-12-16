@@ -20,6 +20,7 @@ except ValueError:
     pass
 
 import logging
+import math
 import multiprocessing
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -59,6 +60,39 @@ medication_forms: List[str] = [
 # import_rpms_csvs (formsdb-rust) writes this as LastModifiedDate for current
 # pharmaceutical treatment forms with no usable contact date
 PHARM_NO_CONTACT_DATE = datetime(2030, 1, 1)
+
+# Lifetime AP exposure screen is used to fill durations for antipsychotics in
+# past_pharmaceutical_treatment that have no onset / offset dates.
+LIFETIME_AP_FORM = "lifetime_ap_exposure_screen"
+LIFETIME_AP_MAX_COURSES = 3
+
+# med_id (past_pharmaceutical_treatment) -> chrap code (lifetime_ap_exposure_screen)
+# Pericyazine (pcz) and Sulpiride (sul) have no medication code, so are skipped.
+LIFETIME_AP_MED_CODES: Dict[int, str] = {
+    238: "ams",  # Amisulpride
+    305: "app",  # Aripiprazole
+    530: "asp",  # Asenapine
+    574: "brx",  # Brexpiprazole
+    721: "crp",  # Cariprazine
+    256: "cpz",  # Chlorpromazine
+    69: "clz",  # Clozapine
+    403: "dpl",  # Droperidol
+    220: "flh",  # Fluphenazine HCL
+    122: "hpl",  # Haloperidol
+    532: "ilo",  # Iloperidone
+    728: "lum",  # Lumateperone
+    540: "lur",  # Lurasidone
+    201: "olz",  # Olanzapine
+    531: "pal",  # Paliperidone
+    408: "pim",  # Pimozide
+    270: "pph",  # Perphenazine
+    235: "qtp",  # Quetiapine Fumarate
+    300: "ris",  # Risperidone
+    184: "thi",  # Thiothixene
+    158: "thz",  # Thioridazine
+    244: "tpz",  # Trifluoperazine
+    304: "zpd",  # Ziprasidone
+}
 
 
 # Check missing codes
@@ -145,6 +179,173 @@ def handle_datetime(time_value: str) -> Optional[datetime]:
     return datetime_val
 
 
+def to_float(value: Any) -> Optional[float]:
+    """
+    Cast a form value to float, treating missing codes as None.
+
+    Args:
+        value (Any): Value to cast.
+
+    Returns:
+        Optional[float]: Value as float, or None if missing / not numeric.
+    """
+    if value is None or pd.isna(value):
+        return None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    if value in (-9, -3, 99999, 999999):
+        return None
+    return value
+
+
+def get_lifetime_ap_courses(
+    config_file: Path, subject_id: str
+) -> Dict[str, List[Tuple[int, float, Optional[float]]]]:
+    """
+    Get the antipsychotic courses listed in the lifetime AP exposure screen.
+
+    Args:
+        config_file (Path): Path to the configuration file.
+        subject_id (str): Subject ID.
+
+    Returns:
+        Dict[str, List[Tuple[int, float, Optional[float]]]]: Map of chrap code
+            to a list of (course number, days, dose/day) for courses with a
+            usable duration.
+    """
+    courses: Dict[str, List[Tuple[int, float, Optional[float]]]] = {}
+
+    form_df = data.get_form_by_event(
+        subject_id=subject_id,
+        form_name=LIFETIME_AP_FORM,
+        event_name="screening",
+        config_file=config_file,
+    )
+    if form_df.empty:
+        return courses
+    form_df = utils.explode_col(df=form_df)
+
+    for code in LIFETIME_AP_MED_CODES.values():
+        for course in range(1, LIFETIME_AP_MAX_COURSES + 1):
+            days_variable = f"chrap_{code}days{course}"
+            dose_variable = f"chrap_{code}dose{course}"
+            if days_variable not in form_df.columns:
+                continue
+            days = to_float(form_df[days_variable].iloc[0])
+            if days is None or days <= 0:
+                continue
+            dose = None
+            if dose_variable in form_df.columns:
+                dose = to_float(form_df[dose_variable].iloc[0])
+            courses.setdefault(code, []).append((course, days, dose))
+
+    return courses
+
+
+def fill_durations_from_lifetime_ap(
+    config_file: Path,
+    subject_id: str,
+    subject_medication_data: List[Dict[str, Any]],
+) -> None:
+    """
+    Fill duration_days for antipsychotics in past_pharmaceutical_treatment that
+    are missing both start and end dates, using the lifetime AP exposure screen.
+
+    Courses are matched to entries by dose. If an entry matches multiple courses,
+    their durations are summed (sites often enter several same-dose courses as a
+    single past entry). If there is exactly one entry and one course for a
+    medication, they are matched without checking dose.
+
+    Updates subject_medication_data in place.
+
+    Args:
+        config_file (Path): Path to the configuration file.
+        subject_id (str): Subject ID.
+        subject_medication_data (List[Dict[str, Any]]): Medication data for the subject.
+    """
+    entries_by_code: Dict[str, List[Dict[str, Any]]] = {}
+    for entry in subject_medication_data:
+        if entry["source_form"] != "past_pharmaceutical_treatment":
+            continue
+        if entry["med_id"] not in LIFETIME_AP_MED_CODES:
+            continue
+        if entry["start_date"] is not None or entry["end_date"] is not None:
+            continue
+        code = LIFETIME_AP_MED_CODES[entry["med_id"]]
+        entries_by_code.setdefault(code, []).append(entry)
+
+    if len(entries_by_code) == 0:
+        return
+
+    ap_courses = get_lifetime_ap_courses(config_file=config_file, subject_id=subject_id)
+
+    for code, entries in entries_by_code.items():
+        courses = ap_courses.get(code, [])
+        if len(courses) == 0:
+            logger.warning(
+                f"No usable {LIFETIME_AP_FORM} courses for {code} "
+                f"for subject {subject_id}"
+            )
+            continue
+
+        if len(entries) == 1 and len(courses) == 1:
+            entries[0]["duration_days"] = courses[0][1]
+            entries[0]["duration_source"] = LIFETIME_AP_FORM
+            continue
+
+        matched_courses = set()
+        for entry in entries:
+            entry_dose = to_float(entry["med_dosage"])
+            if entry_dose is None:
+                logger.warning(
+                    f"Missing dosage for med {entry['med_idx']} ({code}) in "
+                    f"past_pharmaceutical_treatment for subject {subject_id}, "
+                    f"cannot match to {LIFETIME_AP_FORM} courses"
+                )
+                continue
+
+            same_dose_entries = [
+                other
+                for other in entries
+                if to_float(other["med_dosage"]) is not None
+                and math.isclose(to_float(other["med_dosage"]), entry_dose)  # type: ignore
+            ]
+            if len(same_dose_entries) > 1:
+                logger.warning(
+                    f"Multiple past_pharmaceutical_treatment entries for {code} with "
+                    f"dosage {entry_dose} for subject {subject_id}, "
+                    f"cannot match to {LIFETIME_AP_FORM} courses"
+                )
+                continue
+
+            entry_courses = [
+                (course, days)
+                for course, days, dose in courses
+                if dose is not None and math.isclose(dose, entry_dose)
+            ]
+            if len(entry_courses) == 0:
+                logger.warning(
+                    f"No {LIFETIME_AP_FORM} course for {code} with dosage "
+                    f"{entry_dose} for subject {subject_id}"
+                )
+                continue
+
+            entry["duration_days"] = sum(days for _, days in entry_courses)
+            entry["duration_source"] = LIFETIME_AP_FORM
+            matched_courses.update(course for course, _ in entry_courses)
+
+        unmatched_courses = [
+            course for course, _, _ in courses if course not in matched_courses
+        ]
+        if len(unmatched_courses) > 0:
+            logger.warning(
+                f"Unmatched {LIFETIME_AP_FORM} courses {unmatched_courses} for "
+                f"{code} for subject {subject_id}"
+            )
+
+
 def get_subject_medication_info(
     config_file: Path, subject_id: str
 ) -> Tuple[List[Dict[str, Any]], bool]:
@@ -169,6 +370,7 @@ def get_subject_medication_info(
                 - start_date
                 - end_date
                 - duration_days
+                - duration_source
                 - med_use
                 - med_frequency_per_month
                 - med_compliance
@@ -533,6 +735,7 @@ def get_subject_medication_info(
                 "start_days_from_consent": start_days_from_consent,
                 "end_days_from_consent": end_days_from_consent,
                 "duration_days": duration_days,
+                "duration_source": "dates" if duration_days is not None else None,
             }
             subject_medication_data.append(raw_data)
 
@@ -544,6 +747,12 @@ def get_subject_medication_info(
     #         "med_class": "SPECIAL CODE"
     #     }
     #     subject_medication_data.append(raw_data)
+
+    fill_durations_from_lifetime_ap(
+        config_file=config_file,
+        subject_id=subject_id,
+        subject_medication_data=subject_medication_data,
+    )
 
     return subject_medication_data, no_contact_date
 
