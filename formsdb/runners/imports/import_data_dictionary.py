@@ -111,6 +111,47 @@ def clean_data_dictionary(data_dictionary: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def add_field_order(data_dictionary: pd.DataFrame) -> pd.DataFrame:
+    """
+    Record each field's position in the REDCap metadata export.
+
+    The export lists fields in project order (instrument by instrument, in
+    form-designer order). Postgres does not keep insertion order on disk
+    (rows are placed wherever a page has room, and vacuum reuses free space),
+    so the order must be stored explicitly for consumers to `ORDER BY`.
+
+    Args:
+        data_dictionary (pd.DataFrame): REDCap metadata export, as read
+
+    Returns:
+        pd.DataFrame: copy with a leading 0-based `field_order` column
+    """
+    df = data_dictionary.reset_index(drop=True)
+    df.insert(0, "field_order", range(len(df)))
+    return df
+
+
+def count_form_runs(data_dictionary: pd.DataFrame) -> int:
+    """
+    Count contiguous runs of form_name. Equals the number of distinct forms
+    when the export is in REDCap order (each instrument's fields together).
+    """
+    forms = data_dictionary["form_name"]
+    return int((forms != forms.shift()).sum())
+
+
+# Adds field_order to an existing table: df_to_table(if_exists="replace")
+# TRUNCATEs and appends, which keeps the old column set.
+ADD_FIELD_ORDER_COLUMN = """
+DO $$
+BEGIN
+    IF to_regclass('forms.data_dictionary') IS NOT NULL THEN
+        ALTER TABLE forms.data_dictionary ADD COLUMN IF NOT EXISTS field_order INTEGER;
+    END IF;
+END $$;
+"""
+
+
 if __name__ == "__main__":
     console.rule(f"[bold red]{MODULE_NAME}")
 
@@ -128,8 +169,22 @@ if __name__ == "__main__":
 
     data_dictionary = pd.read_csv(updated_data_dictionary_path)
 
+    # Preserve REDCap field order (row position in the export)
+    data_dictionary = add_field_order(data_dictionary)
+    n_forms = data_dictionary["form_name"].nunique()
+    n_runs = count_form_runs(data_dictionary)
+    if n_runs > n_forms:
+        logger.warning(
+            f"Data dictionary is not grouped by form ({n_runs} runs for {n_forms} forms); "
+            "field_order may not match REDCap order"
+        )
+    else:
+        logger.info(f"Data dictionary: {len(data_dictionary)} fields in {n_forms} forms")
+
     # Remove HTML tags from label columns only (keeps branching logic intact)
     data_dictionary = clean_data_dictionary(data_dictionary)
+
+    db.execute_queries(config_file, [ADD_FIELD_ORDER_COLUMN], silent=True)
 
     db.df_to_table(
         config_file=config_file,
