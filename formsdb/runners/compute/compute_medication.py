@@ -22,7 +22,7 @@ except ValueError:
 import logging
 import math
 import multiprocessing
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -368,7 +368,8 @@ def get_subject_medication_info(
                 - med_class
                 - med_indication
                 - start_date
-                - end_date
+                - end_date (last day taken, inclusive)
+                - end_date_source
                 - duration_days
                 - duration_source
                 - med_use
@@ -500,17 +501,25 @@ def get_subject_medication_info(
                 offset_date_variable = f"{offset_date_variable}_past"
                 # form_modified_date_variable = f"{form_modified_date_variable}_past"
 
+            # end_date_source: "offset" (first day NOT prescribed, converted to the
+            # last day taken below), "last_use" (most recent dose) or
+            # "last_contact" (ongoing medication, date of last data entry)
             end_date = None
+            end_date_source = None
             if offset_date_variable in form_df.columns:
                 end_date = form_df[offset_date_variable].iloc[0]
                 end_date = remove_missing_codes(end_date)
                 if end_date is not None:
                     end_date = handle_datetime(end_date)
+                if end_date is not None:
+                    end_date_source = "offset"
             if end_date is None and last_use_date_variable in form_df.columns:
                 end_date = form_df[last_use_date_variable].iloc[0]
                 end_date = remove_missing_codes(end_date)
                 if end_date is not None:
                     end_date = handle_datetime(end_date)
+                if end_date is not None:
+                    end_date_source = "last_use"
             # if end_date is None and form_modified_date_variable in form_df.columns:
             #     end_date = form_df[form_modified_date_variable].iloc[0]
             #     end_date = remove_missing_codes(end_date)
@@ -641,6 +650,7 @@ def get_subject_medication_info(
                 # Placeholder for ongoing medication
                 ongoing = True
                 end_date = None
+                end_date_source = None
                 stopped_medication = False
 
             if "current_pharmaceutical_treatment" in medication_form:
@@ -675,6 +685,19 @@ def get_subject_medication_info(
                     #     1606, 6, 6
                     # )  # Placeholder for ongoing medication
                     end_date = form_modified_date
+                    end_date_source = (
+                        "last_contact" if form_modified_date is not None else None
+                    )
+
+            # REDCap: "Offset date is NOT the last day prescribed but the first day
+            # NOT prescribed". Convert it so end_date is always the last day the
+            # medication was taken (inclusive).
+            if end_date_source == "offset" and end_date is not None:
+                offset_date = end_date
+                end_date = offset_date - timedelta(days=1)
+                if start_date is not None and offset_date.date() == start_date.date():
+                    # Onset == offset: treat as a single day of use
+                    end_date = start_date
 
             if medication_form == "past_pharmaceutical_treatment":
                 last_visit_interest = "screening"
@@ -711,7 +734,8 @@ def get_subject_medication_info(
                     end_days_from_consent = -end_days_from_consent
 
             if start_date is not None and end_date is not None:
-                duration_days = (end_date - start_date).days
+                # end_date is the last day taken, so count both ends
+                duration_days = (end_date - start_date).days + 1
             else:
                 duration_days = None
 
@@ -730,6 +754,7 @@ def get_subject_medication_info(
                 "med_compliance": med_compliance,
                 "start_date": start_date,
                 "end_date": end_date,
+                "end_date_source": end_date_source,
                 "stopped_medication": stopped_medication,
                 "last_visit_interest": last_visit_interest,
                 "start_days_from_consent": start_days_from_consent,
