@@ -82,12 +82,43 @@ def remove_html_tags(input_string: str) -> str:
     return clean_text
 
 
+# Spreadsheet "formula guard": Excel / Google Sheets prefix cells that start
+# with = + - @ with an apostrophe so they are not evaluated as formulas.
+# REDCap itself stores e.g. "-1, Screening | ...", so the "'" is an artifact
+# of the export passing through a spreadsheet (seen on choice lists, e.g.
+# "'-1, Screening", text_validation_min "'-3", and an action tag "'@...").
+FORMULA_GUARD_RE = re.compile(r"^'(?=[=+\-@])")
+# Branching logic may legitimately start with a quoted string literal.
+FORMULA_GUARD_SKIP_COLUMNS = {"branching_logic"}
+
+
+def strip_formula_guard(value):
+    """
+    Remove one leading spreadsheet formula-guard apostrophe.
+
+    >>> strip_formula_guard("'-1, Screening | 0, Baseline")
+    '-1, Screening | 0, Baseline'
+    >>> strip_formula_guard("'@HIDDEN")
+    '@HIDDEN'
+    >>> strip_formula_guard("It's fine")
+    "It's fine"
+    >>> strip_formula_guard("'quoted'")
+    "'quoted'"
+    """
+    if isinstance(value, str):
+        return FORMULA_GUARD_RE.sub("", value)
+    return value
+
+
 def clean_data_dictionary(data_dictionary: pd.DataFrame) -> pd.DataFrame:
     """
-    Strip HTML markup from the label-like columns of a REDCap data dictionary.
+    Clean a REDCap data dictionary export:
 
-    Logic columns (branching_logic, field_annotation) and calc/sql formulas
-    are left untouched so their operators survive.
+    1. Remove spreadsheet formula-guard apostrophes (all columns except
+       branching_logic).
+    2. Strip HTML markup from the label-like columns. Logic columns
+       (branching_logic, field_annotation) and calc/sql formulas are left
+       untouched so their operators survive.
 
     Args:
         data_dictionary (pd.DataFrame): REDCap metadata export
@@ -96,6 +127,19 @@ def clean_data_dictionary(data_dictionary: pd.DataFrame) -> pd.DataFrame:
         pd.DataFrame: cleaned copy
     """
     df = data_dictionary.copy()
+
+    guard_counts = {}
+    for col in df.columns:
+        if col in FORMULA_GUARD_SKIP_COLUMNS or df[col].dtype != object:
+            continue
+        has_guard = df[col].apply(
+            lambda v: isinstance(v, str) and FORMULA_GUARD_RE.match(v) is not None
+        )
+        if has_guard.any():
+            guard_counts[col] = int(has_guard.sum())
+            df[col] = df[col].apply(strip_formula_guard)
+    logger.info(f"Removed spreadsheet formula-guard apostrophes: {guard_counts or 'none'}")
+
     for col in LABEL_COLUMNS:
         if col in df.columns:
             df[col] = df[col].apply(remove_html_tags)
