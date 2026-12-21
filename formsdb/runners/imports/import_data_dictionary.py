@@ -130,7 +130,9 @@ def clean_data_dictionary(data_dictionary: pd.DataFrame) -> pd.DataFrame:
 
     guard_counts = {}
     for col in df.columns:
-        if col in FORMULA_GUARD_SKIP_COLUMNS or df[col].dtype != object:
+        # No dtype check: pandas 3 reads text as "str" dtype (not object), and
+        # strip_formula_guard already leaves non-string values unchanged.
+        if col in FORMULA_GUARD_SKIP_COLUMNS:
             continue
         has_guard = df[col].apply(
             lambda v: isinstance(v, str) and FORMULA_GUARD_RE.match(v) is not None
