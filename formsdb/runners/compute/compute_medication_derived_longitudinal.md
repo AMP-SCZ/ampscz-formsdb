@@ -70,11 +70,11 @@ Additional definitions:
 - Polypharmacy: the start day or the end day is a polypharmacy day.
 - Polypharmacy started: the start day is known not to be polypharmacy, and some day in the window is a polypharmacy day.
 - Polypharmacy stopped: the start day is a polypharmacy day, and some day in the window is known not to be polypharmacy.
-- Dose increased / decreased: per drug, `med_dosage` of the same `med_id` goes up / down between two consecutive active days. It is not the class total and not equivalence-converted. A drug can be both increased and decreased in the same window.
+- Dose increased / decreased: per drug, the daily dose (`med_dosage`, or its average for intermittent use) of the same `med_id` goes up / down between two consecutive active days. It is not the class total and not equivalence-converted. A drug can be both increased and decreased in the same window.
 - Newly started / discontinued: a drug goes inactive → active / active → inactive between two consecutive days in the window. A drug active on the start day, even one started that day, is part of the start regimen.
 - Continued without changes: at least 1 drug active at the start, and no start, stop or dose change in the window.
 - All flags are independent binaries, not mutually exclusive categories.
-- PRN / intermittent use: `med_dosage` is treated as the daily dose, the same as in the cross-sectional runner.
+- PRN / intermittent use: the average daily dose (`med_dosage` × `med_frequency_per_month` / 30.4375) is used, the same as in the cross-sectional runner (user decision, 2026-12-22). The dose change flags compare this average too, so a change from PRN to daily use, or in frequency, counts as a dose change. A missing frequency is a missing dose.
 
 ## Missing data (flags)
 "Witnessed" means shown by days with known states only. Transitions are only taken between two consecutive known days.

@@ -44,10 +44,10 @@ from formsdb.helpers.medication import (
     PAST_FORM,
     PSYCHOTROPIC_CLASSES,
     DoseFactorFn,
+    effective_daily_dose,
     get_psychs_date,
     is_false,
     prepare_medication_df,
-    to_float,
 )
 
 # Addresses:
@@ -119,8 +119,8 @@ class DrugTimeline:
         med_id: Medication ID.
         med_name: Medication name.
         state: Day states (INACTIVE / ACTIVE / UNKNOWN), length N.
-        dose: Daily dose (mg) on active days, from the latest-started active
-            record. NaN if not active or dose missing.
+        dose: Average daily dose (mg) on active days, from the latest-started active
+            record (see effective_daily_dose). NaN if not active or dose missing.
         compliance: Compliance (%) of the record supplying the dose. NaN if missing.
     """
 
@@ -250,8 +250,7 @@ def build_drug_timelines(
                 compliance=np.full(n_days, np.nan),
             )
 
-        dosage = to_float(row["med_dosage"])
-        compliance = to_float(row["med_compliance"])
+        dosage, compliance = effective_daily_dose(row)
         touched = False
         for state, interval in record_intervals(row):
             window_slice = interval_to_slice(interval, window_start, n_days)

@@ -532,6 +532,8 @@ def compute_measures_at_date(
                 "stopped_medication",
                 "duration_days",
                 "med_dosage",
+                "med_use",
+                "med_frequency_per_month",
                 "med_compliance",
             ]
         )

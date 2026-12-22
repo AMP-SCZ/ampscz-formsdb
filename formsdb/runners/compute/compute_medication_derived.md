@@ -57,7 +57,13 @@ If there is no PSYCHS date, the row is still written, with `interview_date` and 
 ## Decisions
 - **AP equivalents**: `ap_hal_eq_mg_*` = dose × 50 / `constants.med_idx_drug_equivalent_dose` (haloperidol mg). `*_leucht` = dose × `constants.med_idx_drug_equivalent_dose_leucht`. Both tables are output.
 - **BZD equivalents**: diazepam mg, dose × 5 / `constants.benzodiazepine_diazepam_5mg_drug_equivalent_dose`. The lookup is by medication name, as in `compute_medication_effects.py`. It includes Z-drugs; names not in the table (e.g. lemborexant, bromazepam) give NA mg.
-- **PRN / intermittent use (`med_use = 2`)**: `med_dosage` is treated as the daily dose, the same as `compute_medication_effects.py`.
+- **PRN / intermittent use (`med_use = 2`)**: daily dose = `med_dosage` × `med_frequency_per_month` / 30.4375, for prescribed and taken alike (user decision, 2026-12-22). See `effective_daily_dose` in `formsdb/helpers/medication.py`.
+  - Why: for intermittent use REDCap asks for the "Prescribed PRN Unit Dose (Mg)" (`chrpharm_med#_dosage_2`) and the "Number of doses taken per month on average" (`chrpharm_med#_frequency`), not for a daily dose. Before, the unit dose was counted once per day.
+  - The frequency counts doses taken, so compliance (not asked for intermittent use) is not applied, even if one was entered. How much was prescribed is not recorded; the taken amount is the best estimate.
+  - NA if the frequency is missing. A frequency of 0 gives 0 mg.
+  - `*_days`, `*_history` and `*_current` describe the period of use, not the days with an intake.
+  - RPMS exports a single dose field for both kinds of use. Its intermittent values look like unit doses, and are treated as such. To be confirmed with the RPMS team.
+  - `compute_medication_effects.py` still treats `med_dosage` as the daily dose.
 - **Taken (compliance-corrected)**: prescribed × `med_compliance / 100`. NA if compliance is missing.
 - **Undated past records** (`past_pharmaceutical_treatment` with no start and no end date): they count as started before the date ("past"). Their `duration_days` is added to `*_days` and dose × `duration_days` is added to the cumulative mg. They are assumed not to overlap with dated records. For APs this duration comes from `lifetime_ap_exposure_screen`.
 - **`end_date` is the last day the medication was taken** (inclusive). The REDCap offset field is "NOT the last day prescribed but the first day NOT prescribed". Since 2026-12-21, `compute_medication.py` stores offset − 1 for offset-ended records; see "End date fix" below.
@@ -111,5 +117,7 @@ If there is no PSYCHS date, the row is still written, with `interview_date` and 
 - `compute_medication_effects.py` and `compute_medication_effects_by_class.py` also read `end_date` as inclusive (`end_date >= target`). They become correct the next time they run; their tables have not been rebuilt yet.
 
 Shared helpers (equivalence factors, date parsing, PSYCHS dates, inconclusive checks) are in `formsdb/helpers/medication.py`. They are also used by `compute_medication_derived_longitudinal.py`.
+
+The web UI (`ampscz-db-webui`) computes the same measures at any date. `lib/medication-exposure.ts` mirrors these rules and `lib/medication-equivalents.ts` copies the dose tables from `constants.py`. After changing either here, update them there and run `pnpm test:parity` in that repo.
 
 Not done yet: DAG wiring (`cron/dags/v3/formsdb_compute.py`) and `[logging]` entries in the config files. The runner logs to the console only when its `[logging]` entry is missing.

@@ -45,6 +45,11 @@ INCONCLUSIVE_MED_IDS = [777, 888]
 
 PAST_FORM = "past_pharmaceutical_treatment"
 
+# med_use code: intermittent use (PRN, other non-daily use, depot / LAI)
+USE_INTERMITTENT = 2
+# Average month length, converts med_frequency_per_month to doses per day
+DAYS_PER_MONTH = 365.25 / 12
+
 
 # (med_id, med_name) -> factor converting 1 mg to equivalent mg
 DoseFactorFn = Callable[[int, str], Optional[float]]
@@ -241,16 +246,36 @@ def has_inconclusive_medication_before(
     return bool((starts.isna() | (starts <= target_date)).any())
 
 
+def effective_daily_dose(row: pd.Series) -> Tuple[Optional[float], Optional[float]]:
+    """
+    Average daily dose (mg of the drug) for a record, and the compliance (%) to
+    apply to it for the dose taken: (daily_mg, compliance).
+
+    - Daily use (or use missing): med_dosage is the total daily dose.
+    - Intermittent use: med_dosage is the dose per intake (REDCap: "Prescribed PRN
+      Unit Dose") and med_frequency_per_month the average number of doses taken per
+      month. The frequency already describes what was taken, so compliance is 100.
+      The daily dose is None if the frequency is missing.
+    """
+    dosage = to_float(row["med_dosage"])
+    if to_float(row["med_use"]) != USE_INTERMITTENT:
+        return dosage, to_float(row["med_compliance"])
+
+    frequency = to_float(row["med_frequency_per_month"])
+    if dosage is None or frequency is None:
+        return None, 100.0
+    return dosage * frequency / DAYS_PER_MONTH, 100.0
+
+
 def record_daily_doses(
     row: pd.Series, factor_fn: DoseFactorFn
 ) -> Tuple[Optional[float], Optional[float]]:
     """
     Daily equivalent dose for a record: (prescribed, compliance-corrected taken).
 
-    med_dosage is treated as the daily dose (including intermittent / PRN use,
-    as in compute_medication_effects.py).
+    See effective_daily_dose for how intermittent / PRN use is handled.
     """
-    dosage = to_float(row["med_dosage"])
+    dosage, compliance = effective_daily_dose(row)
     if dosage is None:
         return None, None
     factor = factor_fn(int(row["med_id"]), row["med_name"])
@@ -259,7 +284,6 @@ def record_daily_doses(
 
     prescribed = dosage * factor
 
-    compliance = to_float(row["med_compliance"])
     if compliance is None:
         taken = None
     else:
