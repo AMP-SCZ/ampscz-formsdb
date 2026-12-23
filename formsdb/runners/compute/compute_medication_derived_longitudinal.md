@@ -36,7 +36,7 @@ Source data: `forms_derived.medication_data` (built by `compute_medication.py`).
 - Periods are configured in `PERIODS = [("baseline", "month_2")]`. A period is a (start timepoint, end timepoint) pair. To swap the period or add one, edit this list; the columns do not change.
 - Each end of a period is the PSYCHS interview date:
   - screening: `psychs_p1p8`, `chrpsychs_scr_interview_date`, then `hcpsychs_scr_interview_date`
-  - any other timepoint: `psychs_p1p8_fu`, `chrpsychs_fu_interview_date`, then `hcpsychs_fu_interview_date`
+  - any other timepoint: `psychs_p1p8_fu`, `chrpsychs_fu_interview_date`, then (controls) `psychs_p1p8_fu_hc`, `hcpsychs_fu_interview_date`
 - The window `[start_date, end_date]` includes both ends, so `period_days = (end − start) + 1`.
 - If either date is missing, or `end_date <= start_date`, the row is still written, with all measures NULL.
 - Columns besides the measures: `subject_id, start_timepoint, end_timepoint, start_date, end_date, period_days, inconclusive_meds`. `inconclusive_meds` is TRUE when a 777/888 record overlaps the window.

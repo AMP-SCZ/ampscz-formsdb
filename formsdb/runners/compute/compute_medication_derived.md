@@ -44,7 +44,7 @@ Source data: `forms_derived.medication_data` (built by `compute_medication.py`).
 ## Evaluation date
 The evaluation date is the PSYCHS interview date (normalized to midnight):
 - screening: `psychs_p1p8` → `chrpsychs_scr_interview_date`, then `hcpsychs_scr_interview_date`
-- baseline: `psychs_p1p8_fu` → `chrpsychs_fu_interview_date`, then `hcpsychs_fu_interview_date`
+- baseline: `psychs_p1p8_fu` → `chrpsychs_fu_interview_date`, then (controls) `psychs_p1p8_fu_hc` → `hcpsychs_fu_interview_date`
 
 If there is no PSYCHS date, the row is still written, with `interview_date` and all measures NULL.
 

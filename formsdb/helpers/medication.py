@@ -12,22 +12,17 @@ import pandas as pd
 
 from formsdb import constants, data
 
-# PSYCHS instrument used to get the evaluation date for each timepoint.
-# Variables are tried in order (CHR first, then HC).
-PSYCHS_SCREENING_SOURCE: Dict[str, Any] = {
-    "form_name": "psychs_p1p8",
-    "date_variables": [
-        "chrpsychs_scr_interview_date",
-        "hcpsychs_scr_interview_date",
-    ],
-}
-PSYCHS_FOLLOWUP_SOURCE: Dict[str, Any] = {
-    "form_name": "psychs_p1p8_fu",
-    "date_variables": [
-        "chrpsychs_fu_interview_date",
-        "hcpsychs_fu_interview_date",
-    ],
-}
+# (form, date variable) pairs that hold the PSYCHS interview date.
+# Tried in order (CHR first, then HC).
+PSYCHS_SCREENING_SOURCES: List[Tuple[str, str]] = [
+    ("psychs_p1p8", "chrpsychs_scr_interview_date"),
+    ("psychs_p1p8", "hcpsychs_scr_interview_date"),
+]
+# Controls have their own follow-up form
+PSYCHS_FOLLOWUP_SOURCES: List[Tuple[str, str]] = [
+    ("psychs_p1p8_fu", "chrpsychs_fu_interview_date"),
+    ("psychs_p1p8_fu_hc", "hcpsychs_fu_interview_date"),
+]
 
 # Output prefix -> med_class (as in data.get_all_medication_info)
 CLASS_PREFIXES: Dict[str, str] = {
@@ -301,16 +296,16 @@ def sum_or_none(values: List[Optional[float]]) -> Optional[float]:
     return float(sum(values))  # type: ignore[arg-type]
 
 
-def get_psychs_date_source(timepoint: str) -> Dict[str, Any]:
+def get_psychs_date_sources(timepoint: str) -> List[Tuple[str, str]]:
     """
-    Get the PSYCHS form and date variables for a timepoint.
+    Get the PSYCHS (form, date variable) pairs for a timepoint, in lookup order.
 
     Screening uses psychs_p1p8, all other timepoints (baseline, month_X, ...)
-    use psychs_p1p8_fu.
+    use psychs_p1p8_fu (CHR) or psychs_p1p8_fu_hc (HC).
     """
     if timepoint == "screening":
-        return PSYCHS_SCREENING_SOURCE
-    return PSYCHS_FOLLOWUP_SOURCE
+        return PSYCHS_SCREENING_SOURCES
+    return PSYCHS_FOLLOWUP_SOURCES
 
 
 def get_psychs_date(
@@ -327,12 +322,11 @@ def get_psychs_date(
     Returns:
         Optional[pd.Timestamp]: The interview date (midnight), or None if not available.
     """
-    source = get_psychs_date_source(timepoint)
-    for date_variable in source["date_variables"]:
+    for form_name, date_variable in get_psychs_date_sources(timepoint):
         value = data.get_variable(
             config_file=config_file,
             subject_id=subject_id,
-            form_name=source["form_name"],
+            form_name=form_name,
             event_name=timepoint,
             variable_name=date_variable,
         )

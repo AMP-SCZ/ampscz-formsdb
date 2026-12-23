@@ -35,7 +35,11 @@ from rich.logging import RichHandler
 
 from formsdb import data, constants
 from formsdb.helpers import db, utils
-from formsdb.helpers.medication import effective_daily_dose
+from formsdb.helpers.medication import (
+    NO_MEDS_ID,
+    PSYCHS_FOLLOWUP_SOURCES,
+    effective_daily_dose,
+)
 
 # Addresses:
 # sqlalchemy.exc.ProgrammingError: (psycopg2.ProgrammingError) can't adapt type 'numpy.int64'
@@ -91,8 +95,8 @@ modalities_info: Dict[str, Dict[str, Any]] = {
             "month_18",
             "month_24",
         ],
-        "form_name": "psychs_p1p8_fu",
-        "date_variable": ["chrpsychs_fu_interview_date", "hcpsychs_fu_interview_date"],
+        # CHR and HC use different forms
+        "date_sources": PSYCHS_FOLLOWUP_SOURCES,
     },
     "bprs": {
         "timepoints": [
@@ -399,6 +403,39 @@ def date_has_inconclusive_medication(
     return False
 
 
+def is_known_unmedicated(
+    medication_df: pd.DataFrame,
+    target_date: Union[str, datetime],
+) -> bool:
+    """
+    Check if it is known that no medication was started by the target date.
+
+    True if the only records are NO MEDS (999), whatever their dates, or if every
+    medication starts on a later day. False (unknown) if there are no records at all,
+    or if a medication without a start date may already have started.
+
+    Args:
+        medication_df (pd.DataFrame): DataFrame containing medication information.
+        target_date (Union[str, datetime]): Target date to check medication status.
+
+    Returns:
+        bool: True if no medication was started by the target date, False otherwise.
+    """
+    if medication_df.empty:
+        return False
+
+    medications = medication_df[medication_df["med_id"] != NO_MEDS_ID]
+    if medications.empty:
+        return True
+
+    start_dates = pd.to_datetime(medications["start_date"])
+    if start_dates.isna().any():
+        return False
+
+    target_day = pd.to_datetime(target_date).normalize()
+    return bool((start_dates.dt.normalize() > target_day).all())
+
+
 def get_subject_medication_effect_info(
     config_file: Path, subject_id: str
 ) -> List[Dict[str, Any]]:
@@ -419,7 +456,7 @@ def get_subject_medication_effect_info(
         config_file=config_file,
     )
 
-    no_meds_id = 999
+    no_meds_id = NO_MEDS_ID
     # If subject_medication_data has 999, check if no other medications are present
     # else, remove 999
     if no_meds_id in subject_medication_data["med_id"].values:
@@ -474,28 +511,25 @@ def get_subject_medication_effect_info(
     for modality_info in modalities_info:
         modality = modality_info
         timepoints = modalities_info[modality]["timepoints"]
-        form_name = modalities_info[modality]["form_name"]
-        date_variables = modalities_info[modality]["date_variable"]
+        # (form, date variable) pairs, tried in order
+        date_sources: List[Tuple[str, str]]
+        if "date_sources" in modalities_info[modality]:
+            date_sources = modalities_info[modality]["date_sources"]
+        else:
+            date_variables = modalities_info[modality]["date_variable"]
+            if not isinstance(date_variables, list):
+                date_variables = [date_variables]
+            date_sources = [
+                (modalities_info[modality]["form_name"], date_variable)
+                for date_variable in date_variables
+            ]
         # Check if time_variable is provided
         time_variable = modalities_info[modality].get("time_variable", None)
 
         for timepoint in timepoints:
             # logger.debug(f"Processing modality: {modality} - Timepoint: {timepoint}")
             subject_date = None
-            if isinstance(date_variables, list):
-                for date_variable in date_variables:
-                    subject_date = data.get_variable(
-                        config_file=config_file,
-                        subject_id=subject_id,
-                        form_name=form_name,
-                        event_name=timepoint,
-                        variable_name=date_variable,
-                    )
-                    subject_date = remove_missing_codes(subject_date)
-                    if subject_date is not None:
-                        break
-            else:
-                date_variable = date_variables
+            for form_name, date_variable in date_sources:
                 subject_date = data.get_variable(
                     config_file=config_file,
                     subject_id=subject_id,
@@ -504,6 +538,8 @@ def get_subject_medication_effect_info(
                     variable_name=date_variable,
                 )
                 subject_date = remove_missing_codes(subject_date)
+                if subject_date is not None:
+                    break
 
             if time_variable is not None:
                 subject_time = data.get_variable(
@@ -535,6 +571,10 @@ def get_subject_medication_effect_info(
             if subject_date_dt is not None and subject_date_dt.tzinfo is not None:
                 subject_date_dt = subject_date_dt.tz_localize(None)
 
+            # 1903 / 1909 dates are missing codes
+            if subject_date_dt is not None and subject_date_dt.year in (1903, 1909):
+                subject_date_dt = None
+
             try:
                 subject_consent_date = data.get_subject_consent_dates(
                     config_file=config_file, subject_id=subject_id
@@ -563,6 +603,41 @@ def get_subject_medication_effect_info(
             all_involed_med_idxs = list(
                 set(currently_taking + potential_currently_taking + taken_before)
             )
+
+            # No medication by this date: one NO MEDS row, so that "takes nothing" can
+            # be told apart from "no data" (no row).
+            if not any(med_idx != no_meds_id for med_idx in all_involed_med_idxs):
+                if is_known_unmedicated(
+                    medication_df=subject_medication_data,  # type: ignore
+                    target_date=subject_date_dt,
+                ):
+                    subject_results.append(
+                        {
+                            "subject_id": subject_id,
+                            "modality": modality,
+                            "timepoint": timepoint,
+                            "date": subject_date_dt,
+                            "days_from_consent": days_from_consent,
+                            "med_id": no_meds_id,
+                            "med_name": med_info[no_meds_id]["med_name"],
+                            "med_class": med_info[no_meds_id]["med_class"],
+                            "is_ongoing": False,
+                            "days_since_last_taken": pd.NA,
+                            "ap_equivalent_drug_dose_prescribed": pd.NA,
+                            "ap_equivalent_drug_dose_estimated_taken": pd.NA,
+                            "ap_equivalent_drug_dose_prescribed_leucht": pd.NA,
+                            "ap_equivalent_drug_dose_estimated_taken_leucht": pd.NA,
+                            "bd_equivalent_drug_dose_prescribed": pd.NA,
+                            "bd_equivalent_drug_dose_estimated_taken": pd.NA,
+                            "med_use": None,
+                            "duration_prescribed_days": pd.NA,
+                            "prescribed_equivalent_drug_dose_for_day": 0,
+                            "complied_equivalent_drug_dose_for_day": 0,
+                            "current_use": 0,
+                            "ever_used": 0,
+                        }
+                    )
+                continue
 
             for med_idx in all_involed_med_idxs:
                 try:
