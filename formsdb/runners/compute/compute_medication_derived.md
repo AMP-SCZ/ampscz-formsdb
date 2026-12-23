@@ -63,7 +63,7 @@ If there is no PSYCHS date, the row is still written, with `interview_date` and 
   - NA if the frequency is missing. A frequency of 0 gives 0 mg.
   - `*_days`, `*_history` and `*_current` describe the period of use, not the days with an intake.
   - RPMS exports a single dose field for both kinds of use. Its intermittent values look like unit doses, and are treated as such. To be confirmed with the RPMS team.
-  - `compute_medication_effects.py` still treats `med_dosage` as the daily dose.
+  - `compute_medication_effects.py` uses the same rule since 2026-12-23. Before, it counted the unit dose once per day. `medication_effect`, and then `medication_effect_by_class`, need a rerun to pick this up.
 - **Taken (compliance-corrected)**: prescribed × `med_compliance / 100`. NA if compliance is missing.
 - **Undated past records** (`past_pharmaceutical_treatment` with no start and no end date): they count as started before the date ("past"). Their `duration_days` is added to `*_days` and dose × `duration_days` is added to the cumulative mg. They are assumed not to overlap with dated records. For APs this duration comes from `lifetime_ap_exposure_screen`.
 - **`end_date` is the last day the medication was taken** (inclusive). The REDCap offset field is "NOT the last day prescribed but the first day NOT prescribed". Since 2026-12-21, `compute_medication.py` stores offset − 1 for offset-ended records; see "End date fix" below.

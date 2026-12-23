@@ -35,6 +35,7 @@ from rich.logging import RichHandler
 
 from formsdb import data, constants
 from formsdb.helpers import db, utils
+from formsdb.helpers.medication import effective_daily_dose
 
 # Addresses:
 # sqlalchemy.exc.ProgrammingError: (psycopg2.ProgrammingError) can't adapt type 'numpy.int64'
@@ -176,6 +177,9 @@ def get_medication_duaraion_i(
     """
     Returns the duration of medication intake.
 
+    Doses are average daily doses: for intermittent / PRN use, the dose per intake is
+    converted using the number of doses taken per month (see effective_daily_dose).
+
     Args:
         medication_df (pd.DataFrame): DataFrame containing medication information.
         target_medication_name (str): Target medication name.
@@ -201,8 +205,10 @@ def get_medication_duaraion_i(
         start_date = row["start_date"]
         end_date = row["end_date"]
         med_use = row["med_use"]
-        dosage = row["med_dosage"]
-        compliance = row["med_compliance"]
+        daily_dose, daily_compliance = effective_daily_dose(row)
+        # NaN (not None) for unknown, so that it propagates through the sums below
+        dosage = np.nan if daily_dose is None else daily_dose
+        compliance = np.nan if daily_compliance is None else daily_compliance
 
         if pd.isna(end_date) or pd.isna(start_date):
             continue
@@ -523,6 +529,11 @@ def get_subject_medication_effect_info(
                     subject_date_dt = pd.to_datetime(subject_date)
                 else:
                     subject_date_dt = None
+
+            # Some dates carry a UTC offset ("2024-03-05T00:00:00+00:00"). Keep the
+            # local time and drop the offset, as consent and medication dates have none.
+            if subject_date_dt is not None and subject_date_dt.tzinfo is not None:
+                subject_date_dt = subject_date_dt.tz_localize(None)
 
             try:
                 subject_consent_date = data.get_subject_consent_dates(
