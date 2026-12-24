@@ -61,6 +61,10 @@ medication_forms: List[str] = [
 # pharmaceutical treatment forms with no usable contact date
 PHARM_NO_CONTACT_DATE = datetime(2030, 1, 1)
 
+# Answer to "Has the newly started medication already been stopped by [visit] or is
+# it still ongoing?" (chrpharm_interm_meds_*). 1 = stopped, 2 = ongoing.
+INTERIM_STATUS_ONGOING = 2
+
 # Lifetime AP exposure screen is used to fill durations for antipsychotics in
 # past_pharmaceutical_treatment that have no onset / offset dates.
 LIFETIME_AP_FORM = "lifetime_ap_exposure_screen"
@@ -198,6 +202,28 @@ def to_float(value: Any) -> Optional[float]:
     if value in (-9, -3, 99999, 999999):
         return None
     return value
+
+
+def get_interim_status_variable(medication_form: str, med_idx: int) -> str:
+    """
+    Get the variable that says if a newly noted medication is already stopped or
+    still ongoing.
+
+    The two current pharmaceutical treatment forms number it differently:
+    - floating_med_125: chrpharm_interm_meds_{N-1} is about medication N
+        (medication 1 has no such question)
+    - floating_med_2650: chrpharm_interm_meds_{N} is about medication N
+
+    Args:
+        medication_form (str): Current pharmaceutical treatment form.
+        med_idx (int): Medication index (N).
+
+    Returns:
+        str: Variable name.
+    """
+    if medication_form == "current_pharmaceutical_treatment_floating_med_125":
+        return f"chrpharm_interm_meds_{med_idx - 1}"
+    return f"chrpharm_interm_meds_{med_idx}"
 
 
 def get_lifetime_ap_courses(
@@ -657,6 +683,17 @@ def get_subject_medication_info(
                 # timpoint_added_variable = f"chrpharm_med{med_idx}_tp"
                 # timpoint_added = form_df[timpoint_added_variable].iloc[0]
                 # timpoint_added = int(float(timpoint_added))
+
+                # Status when the medication was noted. The monthly questions below only
+                # start at the next visit, so this is the only answer for medications
+                # noted at the latest visit. Later monthly answers override it.
+                interim_status_variable = get_interim_status_variable(
+                    medication_form=medication_form, med_idx=med_idx
+                )
+                if end_date is None and interim_status_variable in form_df.columns:
+                    interim_status = to_float(form_df[interim_status_variable].iloc[0])
+                    if interim_status == INTERIM_STATUS_ONGOING:
+                        ongoing = True
 
                 months = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 18, 24]
 
