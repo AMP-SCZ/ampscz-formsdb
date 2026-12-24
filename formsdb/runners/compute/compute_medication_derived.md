@@ -65,6 +65,21 @@ If there is no PSYCHS date, the row is still written, with `interview_date` and 
 
 These rules define the dates in `medication_data`. Every downstream runner depends on them.
 
+### Start date
+
+`start_date_source` records where `start_date` came from:
+
+| `start_date_source` | REDCap field | `start_date` |
+| --- | --- | --- |
+| `first_dose` | `chrpharm_firstdose_med#`, `chrpharm_firstdose_med#_past` | The date itself |
+| `onset` | `chrpharm_med#_onset`, `chrpharm_med#_onset_past`, used when the first dose is missing (for NO MEDS: used first) | The date itself |
+| `from_start` | The same onset field, NO MEDS (999) only | None (NULL) |
+| NULL | None | Not known |
+
+- **"From the start"** (decided 2026-12-24): for NO MEDS, an onset of `-3` or any 1903 date (the same "not applicable" code, as a number or as a date) is an answer: no medications from the start. `start_date` stays NULL, so that it only holds recorded dates.
+  - A blank onset, `-9` and 1909 dates are not known. For all other medications, `-3` and 1903 are missing dates too.
+  - A NO MEDS entry with this onset but a real first dose date keeps that date, as `first_dose`.
+
 ### End date
 
 **`end_date` is the last day the medication was taken** (inclusive), so `duration_days = (end_date − start_date) + 1`. `end_date_source` records where it came from:
@@ -78,6 +93,7 @@ These rules define the dates in `medication_data`. Every downstream runner depen
 
 - **Why offset − 1** (decided 2026-12-21): the REDCap data dictionary says "Offset date is NOT the last day prescribed but the first day NOT prescribed". Using the offset itself counts one extra day per record, and makes consecutive records overlap.
 - If onset = offset, `end_date` = onset, which counts as 1 day.
+- **`duration_days` counts calendar days** (fixed 2026-12-24): `start_date` can include the time of the first dose. Subtracting the timestamps cut off the partial day, so these durations were one day short. The measures below were not affected: they use `duration_days` only for undated records.
 
 ### Ongoing status
 

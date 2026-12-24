@@ -183,6 +183,29 @@ def handle_datetime(time_value: str) -> Optional[datetime]:
     return datetime_val
 
 
+def is_from_start(onset: Any) -> bool:
+    """
+    Check if the onset of a NO MEDS (999) entry says "from the start".
+
+    For NO MEDS, the "not applicable" code (-3, or its date version, any 1903 date)
+    is an answer: no medications from the start. For all other medications it is a
+    missing date. 1909 / -9 dates are missing for both.
+
+    Args:
+        onset (Any): Onset date as entered in the form.
+
+    Returns:
+        bool: True if the onset is coded as "from the start".
+    """
+    if onset is None:
+        return False
+    try:
+        return float(onset) == -3
+    except (TypeError, ValueError):
+        # Every date format handled by handle_datetime has a 4-digit year
+        return "1903" in str(onset)
+
+
 def to_float(value: Any) -> Optional[float]:
     """
     Cast a form value to float, treating missing codes as None.
@@ -394,6 +417,7 @@ def get_subject_medication_info(
                 - med_class
                 - med_indication
                 - start_date
+                - start_date_source
                 - end_date (last day taken, inclusive)
                 - end_date_source
                 - duration_days
@@ -507,7 +531,10 @@ def get_subject_medication_info(
             if med_id == 999:
                 start_date_variables.reverse()
 
+            # start_date_source: "first_dose", "onset" or "from_start" (NO MEDS only:
+            # no medications from the start, so there is no start_date)
             start_date = None
+            start_date_source = None
             for start_date_variable in start_date_variables:
                 if start_date_variable not in form_df.columns:
                     continue
@@ -516,7 +543,20 @@ def get_subject_medication_info(
                 if start_date is not None:
                     start_date = handle_datetime(start_date)
                 if start_date is not None:
+                    start_date_source = (
+                        "onset"
+                        if start_date_variable == onset_date_variable
+                        else "first_dose"
+                    )
                     break
+
+            if (
+                med_id == 999
+                and start_date is None
+                and onset_date_variable in form_df.columns
+                and is_from_start(form_df[onset_date_variable].iloc[0])
+            ):
+                start_date_source = "from_start"
 
             # similarly, prioritize offset date over last use date for end date
             last_use_date_variable = f"chrpharm_lastuse_med{med_idx}"
@@ -771,8 +811,10 @@ def get_subject_medication_info(
                     end_days_from_consent = -end_days_from_consent
 
             if start_date is not None and end_date is not None:
-                # end_date is the last day taken, so count both ends
-                duration_days = (end_date - start_date).days + 1
+                # end_date is the last day taken, so count both ends. Whole days only:
+                # start_date can include the time of the first dose, which would
+                # otherwise cut off a day.
+                duration_days = (end_date.date() - start_date.date()).days + 1
             else:
                 duration_days = None
 
@@ -790,6 +832,7 @@ def get_subject_medication_info(
                 "med_frequency_per_month": med_frequency,
                 "med_compliance": med_compliance,
                 "start_date": start_date,
+                "start_date_source": start_date_source,
                 "end_date": end_date,
                 "end_date_source": end_date_source,
                 "stopped_medication": stopped_medication,
